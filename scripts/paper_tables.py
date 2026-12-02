@@ -2,32 +2,38 @@
 Writes the paper's numeric tables (LaTeX) straight from the registered results,
 so no number in the paper is typed by hand.
 
-  paper/tables/fpr.tex        FPR (%) of each included instance on each population
-  paper/tables/verdicts.tex   one row per hypothesis: verdict and key numbers
-  paper/tables/numbers.tex    \newcommand macros for every number quoted in the text
+  paper/tmlr/tables/fpr.tex        FPR (%) of each included instance on each population
+  paper/tmlr/tables/verdicts.tex   one row per hypothesis: verdict and key numbers
+  paper/tmlr/tables/numbers.tex    \newcommand macros for every number quoted in the text
+  (and the other tables the paper inputs)
 
 Usage:  REFDIST_DATA=data/kaggle/phase2/data python scripts/paper_tables.py
+Needs nltk with its tokenizer and tagger data for the T6 grammar check.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import nltk  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+import statsmodels.formula.api as smf  # noqa: E402
 from statsmodels.stats.proportion import proportion_confint  # noqa: E402
 
 from refdist import config, paths  # noqa: E402
 from refdist.analysis import tables  # noqa: E402
 from refdist.analysis.forecast import reveal  # noqa: E402
 from refdist.metrics import flags as fl  # noqa: E402
+from refdist.scoring.runner import PREDICTOR_KEY  # noqa: E402
 
-OUT = ROOT / "paper" / "tables"
+OUT = ROOT / "paper" / "tmlr" / "tables"
 OUT.mkdir(parents=True, exist_ok=True)
 R = json.loads((paths.results() / "results.json").read_text())
 EXP = json.loads((ROOT / "data" / "results" / "exploratory_all_instances.json").read_text())
@@ -72,6 +78,18 @@ fc_mae = {"all": fc["abs_error"].mean(), "zero": fc.loc[fam == "zero_shot", "abs
           "trained": fc.loc[fam == "trained", "abs_error"].mean()}
 fc_strat = fc.groupby("stratum")["abs_error"].mean()
 
+# Unregistered comparison: the registered forecast model without perplexity
+# (FPR ~ length + instance), fit on the same S1-S9 cells and scored the same way.
+fit_cells = cells[cells["stratum"].isin(config.FIT_STRATA) & cells["instance"].isin(inc)]
+base_fit = smf.ols("fpr ~ length + C(instance)", fit_cells).fit()
+_ppl = scores[scores["instance"] == PREDICTOR_KEY].merge(docs, left_on="item_id", right_on="doc_id")
+_len = _ppl[_ppl["stratum"].isin(config.FORECAST_STRATA)].groupby("stratum")["n_tokens"].mean().rename("length")
+fcb = fc.merge(_len, left_on="stratum", right_index=True)
+fcb["base_error"] = (base_fit.predict(fcb).clip(0, 1) - fcb["fpr"]).abs()
+_trained = fcb["instance"].isin(("D3", "D4", "D5"))
+fcb_mae = {"all": fcb["base_error"].mean(), "zero": fcb.loc[~_trained, "base_error"].mean(),
+           "trained": fcb.loc[_trained, "base_error"].mean()}
+
 # ---- Macros for every number quoted in the text ------------------------------------
 H1, H2, H3, H4, H5, H6, B = R["H1"], R["H2"], R["H3"], R["H4"], R["H5"], R["H6"], R["bootstrap"]
 pc = {d["instance"]: d["auroc"] for d in R["validity"]["positive_control"]}
@@ -82,6 +100,9 @@ zs = [p["kappa"] for p in H6["pairs"] if p["a"].startswith("D1") or p["a"].start
 mixed = [p["kappa"] for p in H6["pairs"] if (p["a"][:2] in ("D1", "D2")) != (p["b"][:2] in ("D1", "D2"))]
 raw_ratio = {k: np.std(list(v["per_transform_slope"].values()), ddof=1) / abs(v["slope"])
              for k, v in H5["per_instance"].items()}
+# the same with the population standard deviation (divide by six, not five)
+raw_ratio_pop = {k: np.std(list(v["per_transform_slope"].values()), ddof=0) / abs(v["slope"])
+                 for k, v in H5["per_instance"].items()}
 
 
 def p_fmt(p: float) -> str:
@@ -116,6 +137,8 @@ M = {
     "hFourMAE": f"{100 * H4['mae']:.1f}", "hFourBase": f"{100 * H4['mae_baseline']:.1f}", "hFourSkill": f"{H4['skill']:.2f}",
     "fcMAE": f"{100 * fc_mae['all']:.1f}", "fcZero": f"{100 * fc_mae['zero']:.1f}", "fcTrained": f"{100 * fc_mae['trained']:.1f}",
     **{f"fc{s}": f"{100 * v:.1f}" for s, v in fc_strat.items()},
+    "fcBaseAll": f"{100 * fcb_mae['all']:.1f}", "fcBaseZero": f"{100 * fcb_mae['zero']:.1f}",
+    "fcBaseTrained": f"{100 * fcb_mae['trained']:.1f}",
     # H5
     "hFiveN": str(H5["per_instance"]["D1@R3"]["n"]),
     "hFiveConf": str(len(H5["overall"]["confirmed_instances"])), "hFiveOf": str(H5["overall"]["n_instances"]),
@@ -126,6 +149,9 @@ M = {
     **{f"hFiveRaw{k.replace('@', '')}": f"{raw_ratio[k]:.4f}" for k in raw_ratio},
     "hFiveRawConf": str(sum(1 for k, v in H5["per_instance"].items()
                             if v["slope"] < 0 and v["p_holm"] < 0.05 and raw_ratio[k] <= 0.25)),
+    **{f"hFiveRawPop{k.replace('@', '')}": f"{raw_ratio_pop[k]:.2f}" for k in raw_ratio_pop},
+    "hFiveRawPopConf": str(sum(1 for k, v in H5["per_instance"].items()
+                               if v["slope"] < 0 and v["p_holm"] < 0.05 and raw_ratio_pop[k] <= 0.25)),
     # H6
     "hSixGap": f"{H6['kappa_same_minus_diff']:.2f}", "hSixP": p_fmt(H6["p"]), "hSixSame": str(len(same)),
     "hSixPairs": str(len(H6["pairs"])), "kZeroLo": f"{min(zs):.2f}", "kZeroHi": f"{max(zs):.2f}",
@@ -145,6 +171,28 @@ for s in fpr.index:
 for s in ("S3", "S4", "S7", "S8"):
     for r in ("R3", "R4"):
         M[f"ppl{s}{r}"] = f"{cells[(cells.detector == 'D1') & (cells.reference == r) & (cells.stratum == s)]['log_ppl_ref'].iloc[0]:.2f}"
+# H2: change in mean log-PPL from R3 to R4, to compare each population with S6 (where thresholds are set)
+for s in ("S3", "S4", "S6"):
+    _g = lambda r: cells[(cells.detector == "D1") & (cells.reference == r) & (cells.stratum == s)]["log_ppl_ref"].iloc[0]
+    M[f"hTwoDppl{s}"] = f"{_g('R4') - _g('R3'):+.3f}"
+
+# T6 ("that" insertion) at full strength: how many insertions come before "it"/"you"
+# (which can be objects), and how many have no verb after the pronoun (no clause
+# follows, so the edit makes the sentence ungrammatical). A tagger check: a lower bound.
+_v = pd.read_parquet(paths.variants_file())
+_t6 = _v[(_v["transform"] == "T6") & (_v["intensity"] == 1.0)]
+_txt = pd.read_parquet(ROOT / "data" / "processed" / "documents.parquet", columns=["doc_id", "text"]).set_index("doc_id")["text"]
+t6_n = t6_pron = t6_noverb = 0
+for r in _t6.itertuples():
+    for start, _, _, _ in json.loads(r.sites):
+        toks = nltk.word_tokenize(re.split(r"(?<=[.!?])\s", _txt[r.doc_id][start:start + 80])[0])[:3]
+        tags = [t for _, t in nltk.pos_tag(toks)]
+        t6_n += 1
+        t6_pron += toks[0].lower() in ("it", "you")
+        t6_noverb += not (len(tags) > 1 and (tags[1].startswith("VB") or tags[1] in ("MD", "RB")
+                                             or toks[1].startswith("'")))
+M["tSixSites"], M["tSixPron"], M["tSixNoVerb"] = str(t6_n), str(t6_pron), str(t6_noverb)
+M["tSixNoVerbPct"] = f"{100 * t6_noverb / t6_n:.0f}"
 
 
 # how closely the independent predictor tracks each reference's log-PPL:

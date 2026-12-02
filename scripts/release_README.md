@@ -6,8 +6,12 @@ This is the release promised in Section 10 of the registration.
 
 **No text from any source is included.** Several sources (PELIC, ICNALE, ASAP-AES,
 TwitterAAE) cannot be redistributed, so this release holds only numbers computed from
-the texts: document lengths, perplexities, detector scores, flags and rates. The
-code in the repository rebuilds every population from its original source.
+the texts: document lengths, perplexities, detector scores, flags and rates. Given
+the same source files, the code in the repository rebuilds every population
+document for document (`scripts/check_rebuild.py`; deviations log, section 10).
+Some sources are live downloads rather than pinned versions, so a source that
+changes later can give a different population; the `doc_id` column lets anyone
+check a rebuild against the scored documents.
 
 Built by `scripts/make_release.py`. `SHA256SUMS` lists a checksum for every file.
 

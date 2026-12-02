@@ -29,6 +29,27 @@ from refdist.corpora import ADAPTERS
 from refdist.corpora.base import _ENTITY, minhash_dedup, n_tokens
 
 
+# How each population was built, so that a rebuild from the cached candidates
+# picks exactly the frozen documents (deviations log, section 10).
+#
+# FILL_RULE: when a population is short in a length band, where the missing
+# documents come from. S1, S3, S6 and S12 were built on 2026-09-28 with an
+# earlier version of length_matched_sample that gave each extra document to the
+# cell with the fewest documents so far, which spreads the shortfall evenly over
+# the bands that have documents to spare ("even"). The function was then changed
+# to take them from the nearest length band first ("nearest"), and that version
+# built S4 and S8. The other populations have no short band, so the rule does
+# not affect them. Both versions predate the registration.
+FILL_RULE = {"S1": "even", "S3": "even", "S6": "even", "S12": "even"}
+
+# PAIR_FOLLOWER: in each within-source pair, the member that was built second
+# and copied its partner's counts: S4 from S3, S5 from S6. Fixed here so that a
+# rebuild gives the same pairs whatever order the populations are built in.
+PAIR_FOLLOWER = {"S4": "S3", "S5": "S6"}
+assert ({frozenset(p) for p in config.WITHIN_SOURCE_PAIRS}
+        == {frozenset(p) for p in PAIR_FOLLOWER.items()}), "PAIR_FOLLOWER must match WITHIN_SOURCE_PAIRS"
+
+
 def _seed(stratum: str) -> int:
     return config.CORPUS["seed"] * 1000 + int(stratum[1:])
 
@@ -80,29 +101,36 @@ def match_key(stratum: str, df: pd.DataFrame) -> pd.Series:
 def pair_target(stratum: str) -> dict[tuple[int, str], int] | None:
     """
     Within-source pairs (S3/S4, S5/S6) must differ in era only. The member built
-    second copies its partner's joint counts over (length bin x field), so the
-    pair shares both its length distribution and its field mix. Matching length
-    alone is not enough: 1990s astro-ph abstracts survive the 150-token minimum
-    far more often than math or cs ones, which skews the field mix by era.
+    second (PAIR_FOLLOWER) copies its partner's joint counts over (length bin x
+    field), so the pair shares both its length distribution and its field mix.
+    Matching length alone is not enough: 1990s astro-ph abstracts survive the
+    150-token minimum far more often than math or cs ones, which skews the field
+    mix by era.
     """
-    for a, b in config.WITHIN_SOURCE_PAIRS:
-        partner = b if stratum == a else a if stratum == b else None
-        if partner and stratum_file(partner).exists():
-            p = pd.read_parquet(stratum_file(partner))
-            cells = pd.Series(list(zip(_bins(p["n_tokens"]), match_key(partner, p)))).value_counts()
-            return {(int(bn), str(key)): int(v) for (bn, key), v in cells.items()}
-    return None
+    partner = PAIR_FOLLOWER.get(stratum)
+    if partner is None:
+        return None
+    if not stratum_file(partner).exists():
+        raise RuntimeError(f"{stratum} copies the counts of {partner}: build {partner} first.")
+    p = pd.read_parquet(stratum_file(partner))
+    cells = pd.Series(list(zip(_bins(p["n_tokens"]), match_key(partner, p)))).value_counts()
+    return {(int(bn), str(key)): int(v) for (bn, key), v in cells.items()}
 
 
 def length_matched_sample(df: pd.DataFrame, n: int, rng: np.random.Generator,
                           target: dict[tuple[int, str], int] | None = None,
-                          key: pd.Series | None = None) -> tuple[pd.DataFrame, dict]:
+                          key: pd.Series | None = None,
+                          fill: str = "nearest") -> tuple[pd.DataFrame, dict]:
     """
     Default: equal quotas across fixed length bins, so every stratum has the same
     length distribution. For the second member of a within-source pair: the
-    partner's exact (length bin x field) counts. Any shortfall is filled from the
-    same length bin first, then the nearest bins, and recorded.
+    partner's exact (length bin x field) counts. Any shortfall is filled from
+    other cells and recorded: with fill="nearest", from the same length bin
+    first, then the nearest bins; with fill="even", always from the cell with the
+    fewest documents so far (see FILL_RULE).
     """
+    if fill not in ("nearest", "even"):
+        raise ValueError(f"unknown fill rule {fill!r}")
     k = config.CORPUS["length_match_bins"]
     df = df.assign(_bin=_bins(df["n_tokens"]),
                    _key=key.to_numpy() if key is not None and target else "all",
@@ -117,29 +145,27 @@ def length_matched_sample(df: pd.DataFrame, n: int, rng: np.random.Generator,
         spare = [c for c in take if avail.get(c, 0) > take[c]]
         if not spare:
             break
-        need_bins = {c[0] for c in quota if take.get(c, 0) < quota[c]}
-        spare.sort(key=lambda c: (min((abs(c[0] - b) for b in need_bins), default=0), take[c]))
+        if fill == "even":
+            spare.sort(key=lambda c: take[c])
+        else:
+            need_bins = {c[0] for c in quota if take.get(c, 0) < quota[c]}
+            spare.sort(key=lambda c: (min((abs(c[0] - b) for b in need_bins), default=0), take[c]))
         take[spare[0]] += 1
         short -= 1
     picked = pd.concat([g.head(take[c]) for c, g in df.groupby(["_bin", "_key"]) if take.get(c, 0)])
     per_bin = {int(b): int(sum(v for c, v in take.items() if c[0] == b)) for b in range(k)}
     report = {"bin_edges": _edges().round(1).tolist(), "per_bin": per_bin,
-              "shortfall": n - len(picked), "matched_to_partner": target is not None}
+              "shortfall": n - len(picked), "matched_to_partner": target is not None, "fill_rule": fill}
     if target:
         report["partner_cell_mismatch"] = int(sum(abs(take.get(c, 0) - q) for c, q in target.items())
                                               + sum(v for c, v in take.items() if c not in target))
     return picked.drop(columns=["_bin", "_key", "_r"]), report
 
 
-def build_stratum(stratum: str, force: bool = False) -> dict:
-    out = stratum_file(stratum)
-    if out.exists() and not force:
-        return {"stratum": stratum, "status": "frozen (already built)"}
-    if out.exists() and stratum == config.CALIBRATION_STRATUM:
-        raise RuntimeError(
-            f"{stratum} is the calibration stratum and is already built. Rebuilding it would "
-            "move every detector threshold. Delete it by hand only if nothing has been scored.")
-
+def select_stratum(stratum: str) -> tuple[pd.DataFrame | None, dict]:
+    """Every filter and the length-matched sample for one stratum. Writes nothing
+    (except the candidate cache on a first download); scripts/check_rebuild.py
+    uses it to confirm that a rebuild picks exactly the frozen documents."""
     st = config.STRATA[stratum]
     df = _candidates(stratum, np.random.default_rng(_seed(stratum)))
     # Separate stream for sampling: a rebuild from cached candidates must pick
@@ -148,7 +174,7 @@ def build_stratum(stratum: str, force: bool = False) -> dict:
     log = {"stratum": stratum, "name": st["name"], "candidates": len(df)}
     if df.empty:
         log["status"] = "NO CANDIDATES (source missing?)"
-        return log
+        return None, log
 
     df = df[(df["year"] >= st["year_min"]) & (df["year"] <= st["year_max"])
             & (df["year"] <= config.CORPUS["hard_cutoff_year"])]
@@ -169,14 +195,29 @@ def build_stratum(stratum: str, force: bool = False) -> dict:
     log["distinct_sources"] = int(df["source_doc_id"].nunique())
 
     df, lm = length_matched_sample(df, config.CORPUS["docs_per_stratum"], rng,
-                                   pair_target(stratum), match_key(stratum, df))
+                                   pair_target(stratum), match_key(stratum, df),
+                                   fill=FILL_RULE.get(stratum, "nearest"))
     log["length_matching"] = lm
     log["docs_with_html_entities"] = int(df["text"].str.contains(_ENTITY).sum())
     log["final"] = len(df)
     log["status"] = "built" if lm["shortfall"] == 0 else f"built with shortfall {lm['shortfall']}"
+    return df.sort_values("doc_id"), log
 
+
+def build_stratum(stratum: str, force: bool = False) -> dict:
+    out = stratum_file(stratum)
+    if out.exists() and not force:
+        return {"stratum": stratum, "status": "frozen (already built)"}
+    if out.exists() and stratum == config.CALIBRATION_STRATUM:
+        raise RuntimeError(
+            f"{stratum} is the calibration stratum and is already built. Rebuilding it would "
+            "move every detector threshold. Delete it by hand only if nothing has been scored.")
+
+    df, log = select_stratum(stratum)
+    if df is None:
+        return log
     tmp = out.with_suffix(".tmp.parquet")
-    df.sort_values("doc_id").to_parquet(tmp, index=False)
+    df.to_parquet(tmp, index=False)
     tmp.replace(out)  # atomic: a concurrent assemble() never sees a half-written stratum
     log["sha256"] = provenance.sha256_file(out)
     return log
@@ -203,7 +244,8 @@ def main(argv: list[str] | None = None) -> None:
 
     mdir = paths.processed() / "manifests"
     mdir.mkdir(exist_ok=True)
-    for s in args.strata:
+    # a pair's second member needs its partner built first (stable sort keeps the rest in order)
+    for s in sorted(args.strata, key=lambda s: s in PAIR_FOLLOWER):
         log = build_stratum(s, force=args.force)
         print(json.dumps(log, indent=1))
         if log.get("status", "").startswith("built"):

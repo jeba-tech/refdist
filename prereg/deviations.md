@@ -178,3 +178,83 @@ numbers on the darkest cells were white, which text-similarity checkers report
 as hidden text. Plotting only; the plotted values are unchanged.
 
 **Effect on the registered analysis.** None.
+
+## 10. How short length bands were filled, and the order of the matched pairs (2026-12-01)
+
+**What happened.** Section 5.1 of the registration says: "When a source has
+too few documents in a band, the nearest bands make up the difference." The
+registered code (commit a5e7600) does this, but four of the twelve populations
+were not built that way. S1, S3, S6 and S12 were built on 2026-09-28, between
+14:50 and 17:13 UTC (the times are in their build manifests), with an earlier
+version of `refdist/corpora/build.py::length_matched_sample`. That version gave
+each extra document to the cell with the fewest documents so far, which spreads
+the shortfall evenly over the bands that have documents to spare. The function
+was changed the same day to take extra documents from the nearest band first,
+and the populations built after that, S4 (17:23 UTC) and S8 (2026-10-02), used
+the new rule. Built populations are frozen, so the first four were never
+rebuilt. The other six populations have no short band, so the rule does not
+affect them. All twelve were built before the registration (2026-10-04) and
+before any detector scored them.
+
+A second point concerns the two within-source pairs. The member built second
+copies its partner's counts per length band and field: S4 copied S3, and S5
+copied S6. The registered code decided which member copies by which partner
+already existed, so a rebuild in the default order (S1 to S12) would have built
+S5 first and made S6 copy S5.
+
+Both were found on 2026-12-01 while checking that the public code rebuilds the
+frozen populations. With the registered code, the rebuilt S1, S3, S6 and S12
+share 968, 965, 958 and 963 of their 1,000 documents with the frozen ones.
+
+**Change.** `refdist/corpora/build.py` records the rule each population was
+built with (`FILL_RULE`: "even" for S1, S3, S6 and S12, "nearest" otherwise)
+and which member of each pair copies the other (`PAIR_FOLLOWER`: S4 copies S3,
+S5 copies S6); the build runs a pair's second member after its partner.
+`build_stratum` is split so that the selection step (`select_stratum`) can run
+without writing anything. The new `scripts/check_rebuild.py` rebuilds every
+population in memory from the cached source documents and compares it with the
+frozen file. All twelve match row for row. Two tests cover the even rule and
+the pair order. No setting in `refdist/config.py` changes, so the
+configuration hash is the same.
+
+**Effect on the registered analysis.** None. The frozen populations are the
+ones that were scored and analysed, and no number, verdict or decision changes.
+What was wrong is the description: the registration and the caption of the
+length-band table in the paper said "nearest bands" for every population. The
+paper now states the rule for each population.
+
+## 11. Unregistered numbers added to the paper (2026-12-01)
+
+`scripts/paper_tables.py` now writes its tables to `paper/tmlr/tables` and
+computes three numbers that the registration does not define. Each is labelled
+as unregistered where the paper reports it.
+- The S10–S12 forecast error of the registered forecast model without
+  perplexity (`FPR ~ length + instance`, fit on the same S1–S9 cells), as a
+  baseline for the forecast.
+- The H5 sensitivity ratios computed with the population standard deviation of
+  the six edit-specific slopes, next to the sample standard deviation already
+  reported.
+- A grammar check of the T6 ("that") edit: how many insertions at full
+  strength come before "it" or "you", and how many have no verb after the
+  pronoun (part-of-speech tags from nltk).
+
+It also gives the change in mean log-perplexity from R3 to R4 for S3, S4 and
+S6, which the paper uses to compare the arXiv populations with S6.
+
+**Effect on the registered analysis.** None. No registered number, verdict or
+decision changes.
+
+## 12. Documentation only (2026-12-01)
+
+- `README.md`: links to both registrations, this log, the release and the
+  licence; the Kaggle route as it was run (`kaggle/launch.py`); the test count.
+- `scorer-distance-protocol.md`: a note at the top marking it as a superseded
+  planning draft (2026-09-22) whose wording of the claim differs from the
+  registered one.
+- `release/README.md` (from `scripts/release_README.md`): the sentence on
+  rebuilding the populations now says what section 10 found. Only this file's
+  line in `release/SHA256SUMS` changes; the other fourteen files are untouched.
+- `refdist/config.py`: two comments (the OSF embargo date, and the paper's name
+  for S12). The configuration hash is still `171eb9a991f0db4c`.
+
+**Effect on the registered analysis.** None.

@@ -179,6 +179,8 @@ STRATA = {
     "S11": {"name": "Legal opinions",            "source": "legal",         "year_min": 1990, "year_max": 2021},
     "S12": {"name": "Spoken transcripts",        "source": "spoken",        "year_min": 1990, "year_max": 2021},
 }
+# The names are part of the frozen configuration (and its hash), so they stay as
+# registered. The paper calls S12 "Meeting transcripts" (AMI meetings).
 
 WITHIN_SOURCE_PAIRS = [("S3", "S4"), ("S5", "S6")]
 
@@ -339,7 +341,7 @@ STUDY = {
     "name": "REFDIST",
     "title": "REFDIST: A Causal Reference-Swap Audit of False Positives in AI Text Detectors",
     "github": "https://github.com/jeba-tech/refdist",
-    "osf": "https://osf.io/3a7hs",  # registered 2026-10-04 14:05 UTC, embargoed to 2026-11-15
+    "osf": "https://osf.io/3a7hs",  # registered 2026-10-04 14:05 UTC, under embargo until 2026-11-15
     "arxiv": "",   # fill after posting
     "registration_date": "2026-10-04",
 }

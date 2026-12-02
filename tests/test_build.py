@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from refdist.corpora.build import _bins, length_matched_sample  # noqa: E402
+from refdist import config  # noqa: E402
+from refdist.corpora.build import PAIR_FOLLOWER, _bins, length_matched_sample, pair_target  # noqa: E402
 
 
 def _pool(n=6000, seed=0):
@@ -28,6 +29,23 @@ def test_default_fills_a_thin_bin_from_neighbours_and_reports_it():
     df = df[~((df["n_tokens"] > 350) & (df.index % 10 != 0))]  # starve the longest bin
     out, rep = length_matched_sample(df, 1000, np.random.default_rng(1))
     assert len(out) == 1000 and rep["per_bin"][4] < 200
+
+
+def test_even_fill_spreads_a_thin_bin_over_the_others():
+    df = _pool()
+    keep4 = df.index[df["n_tokens"] > 350][:145]                # longest bin: only 145 documents
+    df = df[(df["n_tokens"] <= 350) | df.index.isin(keep4)]
+    _, near = length_matched_sample(df, 1000, np.random.default_rng(1))
+    _, even = length_matched_sample(df, 1000, np.random.default_rng(1), fill="even")
+    assert near["per_bin"] == {0: 200, 1: 200, 2: 200, 3: 255, 4: 145}   # all from the nearest bin
+    assert even["per_bin"] == {0: 214, 1: 214, 2: 214, 3: 213, 4: 145}   # spread evenly (as in S6)
+    assert even["fill_rule"] == "even"
+
+
+def test_pair_follower_is_fixed_whatever_the_build_order():
+    assert {frozenset(p) for p in PAIR_FOLLOWER.items()} == {frozenset(p) for p in config.WITHIN_SOURCE_PAIRS}
+    for leader in PAIR_FOLLOWER.values():   # S3 and S6 never copy their partner, even if it exists
+        assert pair_target(leader) is None
 
 
 def test_pair_target_reproduces_partner_cells_exactly():

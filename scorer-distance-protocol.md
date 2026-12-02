@@ -1,3 +1,11 @@
+> **Superseded planning draft (2026-09-22), kept for the record.** This is not the registered
+> protocol. The study as registered and run is at https://osf.io/3a7hs
+> ([`prereg/osf_registration_final.md`](prereg/osf_registration_final.md)), and every later change
+> is in [`prereg/deviations.md`](prereg/deviations.md). In places this draft states the claim as
+> detectors flagging text that is *unfamiliar* to their reference model. The registered claim, which
+> the study tests, is that detectors flag human text that is *predictable* to their reference (low
+> perplexity). The companion document named below is not part of this repository.
+
 # What Do AI Detectors Actually Measure?
 
 ### A two-week, zero-cost experimental protocol testing whether detector false positives track distance from the detector's reference distribution
